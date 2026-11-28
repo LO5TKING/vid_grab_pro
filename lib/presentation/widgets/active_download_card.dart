@@ -24,6 +24,7 @@ class ActiveDownloadCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDone = task.status == DownloadStatus.completed;
     final isFailed = task.status == DownloadStatus.failed;
+    final isCancelled = task.status == DownloadStatus.cancelled;
     final isFetching = task.status == DownloadStatus.fetchingInfo;
     final isDownloading = task.status == DownloadStatus.downloading;
 
@@ -145,6 +146,23 @@ class ActiveDownloadCard extends StatelessWidget {
                     ),
                   ],
                 )
+              else if (isCancelled)
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.cancel_outlined,
+                        color: AppColors.textMuted, size: 16),
+                    SizedBox(width: 4),
+                    Text(
+                      'Cancelled',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                )
               else if (isFetching)
                 const Text(
                   'Fetching Stream...',
@@ -241,9 +259,11 @@ class ActiveDownloadCard extends StatelessWidget {
                             ? const Color(0xFF34C759)
                             : isFailed
                                 ? Colors.redAccent
-                                : task.format == DownloadFormat.mp3
-                                    ? AppColors.mp3Gradient.first
-                                    : AppColors.videoGradient.first,
+                                : isCancelled
+                                    ? AppColors.textMuted
+                                    : task.format == DownloadFormat.mp3
+                                        ? AppColors.mp3Gradient.first
+                                        : AppColors.videoGradient.first,
                       ),
                     ),
             ),
@@ -323,7 +343,7 @@ class ActiveDownloadCard extends StatelessWidget {
                   ),
                 ),
               ],
-              if (isFailed)
+              if (isFailed || isCancelled)
                 TextButton(
                   onPressed: onDismiss,
                   child: const Text(

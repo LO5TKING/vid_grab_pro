@@ -1,8 +1,58 @@
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vid_grab_pro/data/models/download_format.dart';
+import 'package:vid_grab_pro/data/models/download_item.dart';
 import 'package:vid_grab_pro/data/models/platform_type.dart';
 import 'package:vid_grab_pro/data/models/video_quality.dart';
+import 'package:vid_grab_pro/data/services/download_service.dart';
+import 'package:vid_grab_pro/data/services/media_extractor_service.dart';
 import 'package:vid_grab_pro/logic/cubits/vidgrab/vidgrab_cubit.dart';
+
+class _FakeMediaExtractorService extends MediaExtractorService {
+  final VideoInspectionResult? inspectionResult;
+  final Completer<ExtractedMedia>? extractCompleter;
+  VideoQuality? lastRequestedQuality;
+
+  _FakeMediaExtractorService({
+    this.inspectionResult,
+    this.extractCompleter,
+  });
+
+  @override
+  Future<VideoInspectionResult?> inspectVideo({
+    required String url,
+    required PlatformType platform,
+  }) async {
+    return inspectionResult;
+  }
+
+  @override
+  Future<ExtractedMedia> extractMedia({
+    required String url,
+    required PlatformType platform,
+    required DownloadFormat format,
+    VideoQuality? quality,
+  }) async {
+    lastRequestedQuality = quality;
+    if (extractCompleter != null) {
+      return extractCompleter!.future;
+    }
+    throw Exception('stop');
+  }
+}
+
+class _FakeDownloadService extends DownloadService {
+  bool downloadCalled = false;
+
+  @override
+  Future<String> downloadMedia({
+    required ExtractedMedia media,
+    required DownloadProgressCallback onProgress,
+  }) async {
+    downloadCalled = true;
+    return '/tmp/fake.mp4';
+  }
+}
 
 void main() {
   group('VidGrabCubit Tests', () {
@@ -116,6 +166,104 @@ void main() {
       cubit.updateUrl('https://www.instagram.com/reel/C8qK1y3x_9Z/');
       expect(cubit.state.platform, PlatformType.instagram);
       expect(cubit.state.canDownload, isTrue);
+    });
+
+    test('Automatically selects max quality on inspection by default', () async {
+      final fakeExtractor = _FakeMediaExtractorService(
+        inspectionResult: const VideoInspectionResult(
+          title: '4K Test Video',
+          author: 'Creator',
+          thumbnailUrl: null,
+          availableQualities: [
+            VideoQuality.uhd4k,
+            VideoQuality.fhd1080p,
+            VideoQuality.hd720p,
+            VideoQuality.sd480p,
+          ],
+          maxQuality: VideoQuality.uhd4k,
+        ),
+      );
+      final testCubit = VidGrabCubit(extractorService: fakeExtractor);
+      addTearDown(testCubit.close);
+
+      const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+      testCubit.updateUrl(url);
+      await testCubit.inspectVideoQualities(url, PlatformType.youtube);
+
+      expect(testCubit.state.quality, VideoQuality.uhd4k);
+      expect(testCubit.state.maxQuality, VideoQuality.uhd4k);
+    });
+
+    test('Uses user-selected quality if user changes it after inspection', () async {
+      final fakeExtractor = _FakeMediaExtractorService(
+        inspectionResult: const VideoInspectionResult(
+          title: '4K Test Video',
+          author: 'Creator',
+          thumbnailUrl: null,
+          availableQualities: [
+            VideoQuality.uhd4k,
+            VideoQuality.fhd1080p,
+            VideoQuality.hd720p,
+            VideoQuality.sd480p,
+          ],
+          maxQuality: VideoQuality.uhd4k,
+        ),
+      );
+      final testCubit = VidGrabCubit(extractorService: fakeExtractor);
+      addTearDown(testCubit.close);
+
+      const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+      testCubit.updateUrl(url);
+      await testCubit.inspectVideoQualities(url, PlatformType.youtube);
+      expect(testCubit.state.quality, VideoQuality.uhd4k);
+
+      testCubit.selectQuality(VideoQuality.hd720p);
+      expect(testCubit.state.quality, VideoQuality.hd720p);
+
+      await testCubit.startDownload();
+      expect(fakeExtractor.lastRequestedQuality, VideoQuality.hd720p);
+    });
+
+    test('Requests null (max) quality if download starts before inspection completes', () async {
+      final fakeExtractor = _FakeMediaExtractorService();
+      final testCubit = VidGrabCubit(extractorService: fakeExtractor);
+      addTearDown(testCubit.close);
+
+      testCubit.updateUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+      await testCubit.startDownload();
+
+      expect(fakeExtractor.lastRequestedQuality, isNull);
+    });
+
+    test('Cancelling during extraction immediately marks task cancelled and skips downloadMedia', () async {
+      final completer = Completer<ExtractedMedia>();
+      final fakeExtractor = _FakeMediaExtractorService(extractCompleter: completer);
+      final fakeDownload = _FakeDownloadService();
+      final testCubit = VidGrabCubit(
+        extractorService: fakeExtractor,
+        downloadService: fakeDownload,
+      );
+      addTearDown(testCubit.close);
+
+      testCubit.updateUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+      final downloadFuture = testCubit.startDownload();
+
+      // Cancel while extractMedia is still pending
+      testCubit.cancelDownload();
+      expect(testCubit.state.currentTask?.status, DownloadStatus.cancelled);
+      expect(testCubit.state.isDownloading, isFalse);
+
+      // Complete extraction afterwards; downloadMedia must NOT be called
+      completer.complete(ExtractedMedia(
+        title: 'Test',
+        downloadUrl: 'https://example.com/v.mp4',
+        totalBytes: 100,
+        fileExtension: 'mp4',
+      ));
+      await downloadFuture;
+
+      expect(fakeDownload.downloadCalled, isFalse);
+      expect(testCubit.state.currentTask?.status, DownloadStatus.cancelled);
     });
   });
 }

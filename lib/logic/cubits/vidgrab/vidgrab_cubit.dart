@@ -15,6 +15,8 @@ class VidGrabCubit extends Cubit<VidGrabState> {
   final MediaExtractorService _extractorService;
   final DownloadService _downloadService;
   Timer? _debounceTimer;
+  bool _userSelectedQuality = false;
+  String? _cancelledTaskId;
 
   VidGrabCubit({
     MediaExtractorService? extractorService,
@@ -51,6 +53,7 @@ class VidGrabCubit extends Cubit<VidGrabState> {
       return;
     }
 
+    _userSelectedQuality = true;
     emit(state.copyWith(
       quality: quality,
       errorMessage: () => null,
@@ -60,6 +63,10 @@ class VidGrabCubit extends Cubit<VidGrabState> {
 
   void updateUrl(String url) {
     final cleanUrl = url.trim();
+    final urlChanged = cleanUrl != state.url.trim();
+    if (urlChanged) {
+      _userSelectedQuality = false;
+    }
     final detected = PlatformType.detectFromUrl(cleanUrl);
     final platform = detected ?? state.platform;
 
@@ -95,12 +102,18 @@ class VidGrabCubit extends Cubit<VidGrabState> {
         platform: platform,
       );
 
+      // Ignore stale inspection result if URL changed while inspecting
+      if (state.url.trim() != url.trim()) return;
+
       if (result != null && result.availableQualities.isNotEmpty) {
-        // If current quality is higher than max available, clamp it
         VideoQuality targetQuality = state.quality;
         String? infoMsg;
 
-        if (!result.availableQualities.contains(state.quality)) {
+        if (!_userSelectedQuality) {
+          // By default, select the maximum available quality for this video
+          targetQuality = result.maxQuality;
+        } else if (!result.availableQualities.contains(state.quality)) {
+          // If user-selected quality is not available, clamp to max available
           targetQuality = result.maxQuality;
           infoMsg =
               'Best quality available for this video is ${result.maxQuality.title}.';
@@ -118,7 +131,9 @@ class VidGrabCubit extends Cubit<VidGrabState> {
         emit(state.copyWith(isInspecting: false));
       }
     } catch (_) {
-      emit(state.copyWith(isInspecting: false));
+      if (state.url.trim() == url.trim()) {
+        emit(state.copyWith(isInspecting: false));
+      }
     }
   }
 
@@ -136,6 +151,7 @@ class VidGrabCubit extends Cubit<VidGrabState> {
 
   void clearUrl() {
     _debounceTimer?.cancel();
+    _userSelectedQuality = false;
     emit(state.copyWith(
       url: '',
       availableQualities: VideoQuality.defaultQualities,
@@ -202,14 +218,28 @@ class VidGrabCubit extends Cubit<VidGrabState> {
       infoMessage: () => null,
     ));
 
+    _cancelledTaskId = null;
+
     try {
       // 1. Extract media stream & info
+      // If user didn't manually pick a quality and inspection hasn't resolved maxQuality yet,
+      // pass null so extractMedia automatically picks the max available quality.
+      final requestedQuality = state.format == DownloadFormat.video
+          ? (!_userSelectedQuality && state.maxQuality == null
+              ? null
+              : state.quality)
+          : null;
+
       final extracted = await _extractorService.extractMedia(
         url: inputUrl,
         platform: state.platform,
         format: state.format,
-        quality: state.quality,
+        quality: requestedQuality,
       );
+
+      if (_cancelledTaskId == taskId) {
+        throw const DownloadCancelledException();
+      }
 
       task = task.copyWith(
         title: extracted.title,
@@ -234,6 +264,7 @@ class VidGrabCubit extends Cubit<VidGrabState> {
           required double progress,
           required String speed,
         }) {
+          if (_cancelledTaskId == taskId) return;
           final nowMs = progressWatch.elapsedMilliseconds;
           final progressDelta = (progress - lastEmitProgress).abs();
           if (nowMs - lastEmitMs < 80 && progressDelta < 0.01 && progress < 1.0) {
@@ -252,6 +283,10 @@ class VidGrabCubit extends Cubit<VidGrabState> {
         },
       );
 
+      if (_cancelledTaskId == taskId) {
+        throw const DownloadCancelledException();
+      }
+
       // 3. Mark completed
       final completedTask = task.copyWith(
         status: DownloadStatus.completed,
@@ -268,6 +303,7 @@ class VidGrabCubit extends Cubit<VidGrabState> {
         infoMessage: () => 'Downloaded successfully!',
       ));
     } on VideoQualityNotAvailableException catch (e) {
+      if (_cancelledTaskId == taskId) return;
       final failedTask = task.copyWith(
         status: DownloadStatus.failed,
         errorMessage: e.message,
@@ -278,10 +314,26 @@ class VidGrabCubit extends Cubit<VidGrabState> {
         maxQuality: () => e.maxAvailableQuality,
         errorMessage: () => e.message,
       ));
-    } catch (e) {
-      if (e.toString().contains('cancelled')) {
+    } on DownloadCancelledException {
+      // Only update if cancelDownload() hasn't already updated or dismissed this task
+      if (state.currentTask?.id == taskId &&
+          state.currentTask?.status != DownloadStatus.cancelled) {
         final cancelledTask = task.copyWith(
           status: DownloadStatus.cancelled,
+          speed: 'Cancelled',
+          errorMessage: 'Download cancelled',
+        );
+        emit(state.copyWith(
+          currentTask: () => cancelledTask,
+          infoMessage: () => 'Download cancelled',
+        ));
+      }
+    } catch (e) {
+      if (_cancelledTaskId == taskId) return;
+      if (e.toString().toLowerCase().contains('cancelled')) {
+        final cancelledTask = task.copyWith(
+          status: DownloadStatus.cancelled,
+          speed: 'Cancelled',
           errorMessage: 'Download cancelled',
         );
         emit(state.copyWith(
@@ -302,8 +354,21 @@ class VidGrabCubit extends Cubit<VidGrabState> {
   }
 
   void cancelDownload() {
-    if (state.currentTask != null && state.currentTask!.status.isActive) {
+    final current = state.currentTask;
+    if (current != null && current.status.isActive) {
+      _cancelledTaskId = current.id;
       _downloadService.cancel();
+      _extractorService.resetYouTubeClient();
+
+      final cancelledTask = current.copyWith(
+        status: DownloadStatus.cancelled,
+        speed: 'Cancelled',
+        errorMessage: 'Download cancelled',
+      );
+      emit(state.copyWith(
+        currentTask: () => cancelledTask,
+        infoMessage: () => 'Download cancelled',
+      ));
     }
   }
 

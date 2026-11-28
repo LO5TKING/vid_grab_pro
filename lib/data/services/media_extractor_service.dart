@@ -8,15 +8,6 @@ import '../models/video_quality.dart';
 import '../models/video_quality_exception.dart';
 import '../../core/constants/sample_links.dart';
 
-extension _IterableExt<T> on Iterable<T> {
-  T? firstWhereOrNull(bool Function(T element) test) {
-    for (final element in this) {
-      if (test(element)) return element;
-    }
-    return null;
-  }
-}
-
 class ExtractedMedia {
   final String title;
   final String? author;
@@ -26,6 +17,7 @@ class ExtractedMedia {
   final Stream<List<int>>? stream;
   final String fileExtension;
   final VideoQuality? resolvedQuality;
+  final Future<String?> Function()? onRefreshUrl;
 
   ExtractedMedia({
     required this.title,
@@ -36,6 +28,7 @@ class ExtractedMedia {
     this.stream,
     required this.fileExtension,
     this.resolvedQuality,
+    this.onRefreshUrl,
   });
 }
 
@@ -70,7 +63,14 @@ class _MediaData {
 }
 
 class MediaExtractorService {
-  final YoutubeExplode _yt = YoutubeExplode();
+  YoutubeExplode _yt = YoutubeExplode();
+
+  void resetYouTubeClient() {
+    try {
+      _yt.close();
+    } catch (_) {}
+    _yt = YoutubeExplode();
+  }
   final Dio _dio = Dio(
     BaseOptions(
       connectTimeout: const Duration(seconds: 8),
@@ -1082,9 +1082,10 @@ class MediaExtractorService {
         final video = await _yt.videos.get(cleanUrl).timeout(
               const Duration(seconds: 10),
             );
-        final manifest = await _yt.videos.streamsClient.getManifest(video.id).timeout(
-              const Duration(seconds: 10),
-            );
+        final manifest =
+            await _yt.videos.streamsClient.getManifest(video.id).timeout(
+                  const Duration(seconds: 12),
+                );
 
         final availableHeights = manifest.video
             .map((s) => s.videoResolution.height)
@@ -1171,9 +1172,10 @@ class MediaExtractorService {
       final video = await _yt.videos.get(cleanUrl).timeout(
             const Duration(seconds: 12),
           );
-      final manifest = await _yt.videos.streamsClient.getManifest(video.id).timeout(
-            const Duration(seconds: 12),
-          );
+      final manifest =
+          await _yt.videos.streamsClient.getManifest(video.id).timeout(
+                const Duration(seconds: 12),
+              );
 
       if (format == DownloadFormat.mp3) {
         final audioStreamInfo = manifest.audioOnly.withHighestBitrate();
@@ -1213,21 +1215,7 @@ class MediaExtractorService {
           );
         }
 
-        // Find best matching stream:
-        // 1. Check muxed streams for matching height (muxed streams contain BOTH video and audio)
-        StreamInfo? chosenStream = manifest.muxed.firstWhereOrNull(
-          (s) => (s.videoResolution.height - targetHeight).abs() <= 20,
-        );
-
-        // 2. If no matching height in muxed, choose the highest available muxed stream with full audio
-        chosenStream ??= manifest.muxed.isNotEmpty
-            ? manifest.muxed.withHighestBitrate()
-            : null;
-
-        // 3. Fallback only if no muxed streams exist at all
-        chosenStream ??= allVideoStreams.firstWhereOrNull(
-          (s) => s.videoResolution.height <= targetHeight,
-        );
+        final chosenStream = _pickYouTubeVideoStream(manifest, targetHeight);
 
         if (chosenStream == null) {
           throw VideoQualityNotAvailableException(
@@ -1236,8 +1224,11 @@ class MediaExtractorService {
           );
         }
 
-        final actualHeight = (chosenStream as dynamic).videoResolution?.height as int? ?? targetHeight;
+        final actualHeight = chosenStream.videoResolution.height;
         final resolvedQuality = VideoQuality.fromHeight(actualHeight);
+        final ext = chosenStream.container.name.toLowerCase() == 'webm'
+            ? 'webm'
+            : 'mp4';
 
         final stream = _yt.videos.streamsClient.get(chosenStream);
         return ExtractedMedia(
@@ -1247,8 +1238,17 @@ class MediaExtractorService {
           downloadUrl: chosenStream.url.toString(),
           totalBytes: chosenStream.size.totalBytes,
           stream: stream,
-          fileExtension: 'mp4',
+          fileExtension: ext,
           resolvedQuality: resolvedQuality,
+          onRefreshUrl: () async {
+            final freshManifest =
+                await _yt.videos.streamsClient.getManifest(video.id).timeout(
+                      const Duration(seconds: 12),
+                    );
+            final freshStream =
+                _pickYouTubeVideoStream(freshManifest, actualHeight);
+            return freshStream?.url.toString();
+          },
         );
       }
     }
@@ -1333,6 +1333,51 @@ class MediaExtractorService {
       fileExtension: ext,
       resolvedQuality: quality ?? VideoQuality.hd720p,
     );
+  }
+
+  VideoStreamInfo? _pickYouTubeVideoStream(
+    StreamManifest manifest,
+    int targetHeight,
+  ) {
+    VideoStreamInfo? pickBest(Iterable<VideoStreamInfo> candidates) {
+      final list = candidates.toList();
+      if (list.isEmpty) return null;
+      list.sort((a, b) {
+        final heightCmp =
+            b.videoResolution.height.compareTo(a.videoResolution.height);
+        if (heightCmp != 0) return heightCmp;
+        final aIsMp4 = a.container.name.toLowerCase() == 'mp4' ? 1 : 0;
+        final bIsMp4 = b.container.name.toLowerCase() == 'mp4' ? 1 : 0;
+        if (aIsMp4 != bIsMp4) return bIsMp4.compareTo(aIsMp4);
+        return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
+      });
+      return list.first;
+    }
+
+    // 1. Prefer muxed stream if it matches the target resolution (has both video + audio)
+    VideoStreamInfo? chosenStream = pickBest(
+      manifest.muxed.where(
+        (s) => (s.videoResolution.height - targetHeight).abs() <= 20,
+      ),
+    );
+
+    // 2. Otherwise pick the matching resolution from videoOnly streams
+    chosenStream ??= pickBest(
+      manifest.videoOnly.where(
+        (s) => (s.videoResolution.height - targetHeight).abs() <= 20,
+      ),
+    );
+
+    // 3. Fallback to highest stream <= targetHeight
+    final allVideoStreams = manifest.video.toList();
+    chosenStream ??= pickBest(
+      allVideoStreams.where(
+        (s) => s.videoResolution.height <= targetHeight + 20,
+      ),
+    );
+
+    // 4. Final fallback to highest available stream
+    return chosenStream ?? pickBest(allVideoStreams);
   }
 
   void dispose() {
