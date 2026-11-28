@@ -222,6 +222,10 @@ class VidGrabCubit extends Cubit<VidGrabState> {
       emit(state.copyWith(currentTask: () => task));
 
       // 2. Download media
+      int lastEmitMs = 0;
+      double lastEmitProgress = -1;
+      final progressWatch = Stopwatch()..start();
+
       final savedPath = await _downloadService.downloadMedia(
         media: extracted,
         onProgress: ({
@@ -230,6 +234,14 @@ class VidGrabCubit extends Cubit<VidGrabState> {
           required double progress,
           required String speed,
         }) {
+          final nowMs = progressWatch.elapsedMilliseconds;
+          final progressDelta = (progress - lastEmitProgress).abs();
+          if (nowMs - lastEmitMs < 80 && progressDelta < 0.01 && progress < 1.0) {
+            return;
+          }
+          lastEmitMs = nowMs;
+          lastEmitProgress = progress;
+
           task = task.copyWith(
             receivedBytes: receivedBytes,
             totalBytes: totalBytes,

@@ -22,8 +22,6 @@ class UrlInputField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasText = controller.text.isNotEmpty;
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -101,13 +99,18 @@ class UrlInputField extends StatelessWidget {
               suffixIcon: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (hasText)
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 18),
-                      color: AppColors.textSecondary,
-                      tooltip: 'Clear',
-                      onPressed: onClear,
-                    ),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: controller,
+                    builder: (context, value, _) {
+                      if (value.text.isEmpty) return const SizedBox.shrink();
+                      return IconButton(
+                        icon: const Icon(Icons.close, size: 18),
+                        color: AppColors.textSecondary,
+                        tooltip: 'Clear',
+                        onPressed: onClear,
+                      );
+                    },
+                  ),
                   IconButton(
                     icon: const Icon(Icons.content_paste_rounded, size: 19),
                     color: AppColors.textSecondary,

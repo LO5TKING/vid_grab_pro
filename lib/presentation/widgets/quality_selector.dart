@@ -85,9 +85,8 @@ class QualitySelector extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
-        // Dynamic Quality Layout based on available qualities count
+        // Dynamic 2-column grid for available qualities
         if (qualities.length == 1) ...[
-          // Single quality available (e.g. only 480p)
           _QualityTile(
             quality: qualities.first,
             isSelected: selectedQuality == qualities.first,
@@ -114,104 +113,32 @@ class QualitySelector extends StatelessWidget {
               ],
             ),
           ),
-        ] else if (qualities.length == 2) ...[
-          // Two qualities available (e.g. 720p, 480p)
-          Row(
-            children: [
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[0],
-                  isSelected: selectedQuality == qualities[0],
-                  onTap: () => onQualitySelected(qualities[0]),
+        ] else
+          for (int i = 0; i < qualities.length && i < 4; i += 2) ...[
+            if (i > 0) const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _QualityTile(
+                    quality: qualities[i],
+                    isSelected: selectedQuality == qualities[i],
+                    onTap: () => onQualitySelected(qualities[i]),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[1],
-                  isSelected: selectedQuality == qualities[1],
-                  onTap: () => onQualitySelected(qualities[1]),
-                ),
-              ),
-            ],
-          ),
-        ] else if (qualities.length == 3) ...[
-          // Three qualities available (e.g. 1080p, 720p, 480p)
-          Row(
-            children: [
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[0],
-                  isSelected: selectedQuality == qualities[0],
-                  onTap: () => onQualitySelected(qualities[0]),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[1],
-                  isSelected: selectedQuality == qualities[1],
-                  onTap: () => onQualitySelected(qualities[1]),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[2],
-                  isSelected: selectedQuality == qualities[2],
-                  onTap: () => onQualitySelected(qualities[2]),
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Spacer(),
-            ],
-          ),
-        ] else ...[
-          // 4 or more qualities (4K, 1080p, 720p, 480p)
-          Row(
-            children: [
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[0],
-                  isSelected: selectedQuality == qualities[0],
-                  onTap: () => onQualitySelected(qualities[0]),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[1],
-                  isSelected: selectedQuality == qualities[1],
-                  onTap: () => onQualitySelected(qualities[1]),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[2],
-                  isSelected: selectedQuality == qualities[2],
-                  onTap: () => onQualitySelected(qualities[2]),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _QualityTile(
-                  quality: qualities[3],
-                  isSelected: selectedQuality == qualities[3],
-                  onTap: () => onQualitySelected(qualities[3]),
-                ),
-              ),
-            ],
-          ),
-        ],
+                const SizedBox(width: 12),
+                if (i + 1 < qualities.length)
+                  Expanded(
+                    child: _QualityTile(
+                      quality: qualities[i + 1],
+                      isSelected: selectedQuality == qualities[i + 1],
+                      onTap: () => onQualitySelected(qualities[i + 1]),
+                    ),
+                  )
+                else
+                  const Spacer(),
+              ],
+            ),
+          ],
       ],
     );
   }
@@ -236,8 +163,8 @@ class _QualityTile extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeInOut,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(vertical: 18),
           decoration: BoxDecoration(
             gradient: isSelected

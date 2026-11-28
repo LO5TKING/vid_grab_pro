@@ -177,6 +177,8 @@ class ActiveDownloadCard extends StatelessWidget {
                     task.thumbnailUrl!,
                     width: 56,
                     height: 56,
+                    cacheWidth: 168,
+                    gaplessPlayback: true,
                     fit: BoxFit.cover,
                     errorBuilder: (context, error, stackTrace) =>
                         _defaultMediaIcon(),

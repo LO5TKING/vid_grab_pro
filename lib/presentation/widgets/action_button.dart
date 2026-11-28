@@ -36,9 +36,7 @@ class ActionButton extends StatelessWidget {
           child: InkWell(
             onTap: isDownloading ? null : onPressed,
             borderRadius: BorderRadius.circular(18),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeInOut,
+            child: Ink(
               width: double.infinity,
               height: 56,
               decoration: BoxDecoration(
