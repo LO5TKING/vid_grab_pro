@@ -1,0 +1,324 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import '../../../core/constants/sample_links.dart';
+import '../../../data/models/download_format.dart';
+import '../../../data/models/download_item.dart';
+import '../../../data/models/platform_type.dart';
+import '../../../data/models/video_quality.dart';
+import '../../../data/models/video_quality_exception.dart';
+import '../../../data/services/download_service.dart';
+import '../../../data/services/media_extractor_service.dart';
+import 'vidgrab_state.dart';
+
+class VidGrabCubit extends Cubit<VidGrabState> {
+  final MediaExtractorService _extractorService;
+  final DownloadService _downloadService;
+  Timer? _debounceTimer;
+
+  VidGrabCubit({
+    MediaExtractorService? extractorService,
+    DownloadService? downloadService,
+  })  : _extractorService = extractorService ?? MediaExtractorService(),
+        _downloadService = downloadService ?? DownloadService(),
+        super(const VidGrabState());
+
+  void selectFormat(DownloadFormat format) {
+    emit(state.copyWith(
+      format: format,
+      errorMessage: () => null,
+      infoMessage: () => null,
+    ));
+  }
+
+  void selectPlatform(PlatformType platform) {
+    emit(state.copyWith(
+      platform: platform,
+      errorMessage: () => null,
+      infoMessage: () => null,
+    ));
+  }
+
+  void selectQuality(VideoQuality quality) {
+    // Check if the requested quality is in the available list
+    if (state.availableQualities.isNotEmpty &&
+        !state.availableQualities.contains(quality)) {
+      final maxTitle = state.maxQuality?.title ?? '480p';
+      emit(state.copyWith(
+        errorMessage: () =>
+            'Requested quality (${quality.title}) is not available. The best quality available for this video is $maxTitle.',
+      ));
+      return;
+    }
+
+    emit(state.copyWith(
+      quality: quality,
+      errorMessage: () => null,
+      infoMessage: () => null,
+    ));
+  }
+
+  void updateUrl(String url) {
+    final cleanUrl = url.trim();
+    final detected = PlatformType.detectFromUrl(cleanUrl);
+    final platform = detected ?? state.platform;
+
+    emit(state.copyWith(
+      url: url,
+      platform: platform,
+      errorMessage: () => null,
+      infoMessage: () => null,
+    ));
+
+    _debounceTimer?.cancel();
+    if (cleanUrl.isEmpty) {
+      emit(state.copyWith(
+        availableQualities: VideoQuality.defaultQualities,
+        maxQuality: () => null,
+        videoInspection: () => null,
+        isInspecting: false,
+      ));
+      return;
+    }
+
+    // Debounce inspecting video for available qualities
+    _debounceTimer = Timer(const Duration(milliseconds: 600), () {
+      inspectVideoQualities(cleanUrl, platform);
+    });
+  }
+
+  Future<void> inspectVideoQualities(String url, PlatformType platform) async {
+    emit(state.copyWith(isInspecting: true));
+    try {
+      final result = await _extractorService.inspectVideo(
+        url: url,
+        platform: platform,
+      );
+
+      if (result != null && result.availableQualities.isNotEmpty) {
+        // If current quality is higher than max available, clamp it
+        VideoQuality targetQuality = state.quality;
+        String? infoMsg;
+
+        if (!result.availableQualities.contains(state.quality)) {
+          targetQuality = result.maxQuality;
+          infoMsg =
+              'Best quality available for this video is ${result.maxQuality.title}.';
+        }
+
+        emit(state.copyWith(
+          isInspecting: false,
+          availableQualities: result.availableQualities,
+          maxQuality: () => result.maxQuality,
+          videoInspection: () => result,
+          quality: targetQuality,
+          infoMessage: () => infoMsg,
+        ));
+      } else {
+        emit(state.copyWith(isInspecting: false));
+      }
+    } catch (_) {
+      emit(state.copyWith(isInspecting: false));
+    }
+  }
+
+  Future<void> pasteFromClipboard() async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (data != null && data.text != null && data.text!.trim().isNotEmpty) {
+        updateUrl(data.text!.trim());
+        emit(state.copyWith(
+          infoMessage: () => 'Link pasted from clipboard',
+        ));
+      }
+    } catch (_) {}
+  }
+
+  void clearUrl() {
+    _debounceTimer?.cancel();
+    emit(state.copyWith(
+      url: '',
+      availableQualities: VideoQuality.defaultQualities,
+      maxQuality: () => null,
+      videoInspection: () => null,
+      isInspecting: false,
+      errorMessage: () => null,
+      infoMessage: () => null,
+    ));
+  }
+
+  void loadSampleUrl() {
+    final sample = SampleLinks.forPlatform(state.platform);
+    updateUrl(sample);
+  }
+
+  Future<void> startDownload() async {
+    final inputUrl = state.url.trim();
+    if (inputUrl.isEmpty) {
+      emit(state.copyWith(
+        errorMessage: () => 'Please enter or paste a valid URL',
+      ));
+      return;
+    }
+
+    // Quality check before starting download
+    if (state.format == DownloadFormat.video &&
+        state.maxQuality != null &&
+        state.quality.height > state.maxQuality!.height) {
+      emit(state.copyWith(
+        quality: state.maxQuality!,
+        errorMessage: () =>
+            'Requested quality (${state.quality.title}) is not available. The best quality available for this video is ${state.maxQuality!.title}.',
+      ));
+      return;
+    }
+
+    final taskId = DateTime.now().millisecondsSinceEpoch.toString();
+    final initialTitle = state.videoInspection?.title ??
+        (state.platform == PlatformType.instagram
+            ? 'Instagram Video'
+            : state.platform == PlatformType.facebook
+                ? 'Facebook Video'
+                : 'Preparing ${state.format.name.toUpperCase()}...');
+
+    var task = DownloadTask(
+      id: taskId,
+      url: inputUrl,
+      title: initialTitle,
+      author: state.videoInspection?.author ?? state.platform.displayName,
+      thumbnailUrl: state.videoInspection?.thumbnailUrl,
+      format: state.format,
+      platform: state.platform,
+      quality: state.format == DownloadFormat.video ? state.quality : null,
+      status: DownloadStatus.downloading,
+      progress: 0.02,
+      speed: 'Connecting...',
+      createdAt: DateTime.now(),
+    );
+
+    emit(state.copyWith(
+      currentTask: () => task,
+      errorMessage: () => null,
+      infoMessage: () => null,
+    ));
+
+    try {
+      // 1. Extract media stream & info
+      final extracted = await _extractorService.extractMedia(
+        url: inputUrl,
+        platform: state.platform,
+        format: state.format,
+        quality: state.quality,
+      );
+
+      task = task.copyWith(
+        title: extracted.title,
+        author: extracted.author,
+        thumbnailUrl: extracted.thumbnailUrl,
+        totalBytes: extracted.totalBytes,
+        quality: extracted.resolvedQuality ?? task.quality,
+        status: DownloadStatus.downloading,
+      );
+      emit(state.copyWith(currentTask: () => task));
+
+      // 2. Download media
+      final savedPath = await _downloadService.downloadMedia(
+        media: extracted,
+        onProgress: ({
+          required int receivedBytes,
+          required int totalBytes,
+          required double progress,
+          required String speed,
+        }) {
+          task = task.copyWith(
+            receivedBytes: receivedBytes,
+            totalBytes: totalBytes,
+            progress: progress,
+            speed: speed,
+          );
+          emit(state.copyWith(currentTask: () => task));
+        },
+      );
+
+      // 3. Mark completed
+      final completedTask = task.copyWith(
+        status: DownloadStatus.completed,
+        progress: 1.0,
+        filePath: savedPath,
+        receivedBytes:
+            task.totalBytes > 0 ? task.totalBytes : task.receivedBytes,
+      );
+
+      final updatedHistory = [completedTask, ...state.history];
+      emit(state.copyWith(
+        currentTask: () => completedTask,
+        history: updatedHistory,
+        infoMessage: () => 'Downloaded successfully!',
+      ));
+    } on VideoQualityNotAvailableException catch (e) {
+      final failedTask = task.copyWith(
+        status: DownloadStatus.failed,
+        errorMessage: e.message,
+      );
+      emit(state.copyWith(
+        currentTask: () => failedTask,
+        quality: e.maxAvailableQuality,
+        maxQuality: () => e.maxAvailableQuality,
+        errorMessage: () => e.message,
+      ));
+    } catch (e) {
+      if (e.toString().contains('cancelled')) {
+        final cancelledTask = task.copyWith(
+          status: DownloadStatus.cancelled,
+          errorMessage: 'Download cancelled',
+        );
+        emit(state.copyWith(
+          currentTask: () => cancelledTask,
+          infoMessage: () => 'Download cancelled',
+        ));
+      } else {
+        final failedTask = task.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: e.toString().replaceAll('Exception: ', ''),
+        );
+        emit(state.copyWith(
+          currentTask: () => failedTask,
+          errorMessage: () => 'Download failed: ${failedTask.errorMessage}',
+        ));
+      }
+    }
+  }
+
+  void cancelDownload() {
+    if (state.currentTask != null && state.currentTask!.status.isActive) {
+      _downloadService.cancel();
+    }
+  }
+
+  void dismissCurrentTask() {
+    emit(state.copyWith(currentTask: () => null));
+  }
+
+  Future<void> openFile(DownloadTask task) async {
+    if (task.filePath != null) {
+      try {
+        await _downloadService.openFile(task.filePath!);
+      } catch (e) {
+        emit(state.copyWith(
+          errorMessage: () => 'Could not open file: $e',
+        ));
+      }
+    }
+  }
+
+  void clearHistory() {
+    emit(state.copyWith(history: const []));
+  }
+
+  @override
+  Future<void> close() {
+    _debounceTimer?.cancel();
+    _extractorService.dispose();
+    return super.close();
+  }
+}
