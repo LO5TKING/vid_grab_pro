@@ -478,11 +478,13 @@ class _InspectionBanner extends StatelessWidget {
                 ),
               ),
               SizedBox(width: 10),
-              Text(
-                'Inspecting video & checking available resolutions...',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: AppColors.textSecondary,
+              Expanded(
+                child: Text(
+                  'Inspecting video & checking available resolutions...',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ),
             ],

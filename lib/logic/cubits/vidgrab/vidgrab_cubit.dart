@@ -7,6 +7,7 @@ import '../../../data/models/download_item.dart';
 import '../../../data/models/platform_type.dart';
 import '../../../data/models/video_quality.dart';
 import '../../../data/models/video_quality_exception.dart';
+import '../../../data/services/android_ytdlp_service.dart';
 import '../../../data/services/download_service.dart';
 import '../../../data/services/media_extractor_service.dart';
 import 'vidgrab_state.dart';
@@ -14,6 +15,7 @@ import 'vidgrab_state.dart';
 class VidGrabCubit extends Cubit<VidGrabState> {
   final MediaExtractorService _extractorService;
   final DownloadService _downloadService;
+  final AndroidYtDlpService _androidYtDlpService;
   Timer? _debounceTimer;
   bool _userSelectedQuality = false;
   String? _cancelledTaskId;
@@ -21,8 +23,10 @@ class VidGrabCubit extends Cubit<VidGrabState> {
   VidGrabCubit({
     MediaExtractorService? extractorService,
     DownloadService? downloadService,
+    AndroidYtDlpService? androidYtDlpService,
   })  : _extractorService = extractorService ?? MediaExtractorService(),
         _downloadService = downloadService ?? DownloadService(),
+        _androidYtDlpService = androidYtDlpService ?? AndroidYtDlpService(),
         super(const VidGrabState());
 
   void selectFormat(DownloadFormat format) {
@@ -94,10 +98,21 @@ class VidGrabCubit extends Cubit<VidGrabState> {
     });
   }
 
+  bool _useAndroidYtDlp(String url, PlatformType platform) {
+    return _androidYtDlpService.isSupported &&
+        (platform == PlatformType.youtube ||
+            platform == PlatformType.shorts ||
+            AndroidYtDlpService.isYouTubeUrl(url));
+  }
+
   Future<void> inspectVideoQualities(String url, PlatformType platform) async {
     emit(state.copyWith(isInspecting: true));
     try {
-      final result = await _extractorService.inspectVideo(
+      VideoInspectionResult? result;
+      if (_useAndroidYtDlp(url, platform)) {
+        result = await _androidYtDlpService.inspectVideo(url);
+      }
+      result ??= await _extractorService.inspectVideo(
         url: url,
         platform: platform,
       );
@@ -106,24 +121,25 @@ class VidGrabCubit extends Cubit<VidGrabState> {
       if (state.url.trim() != url.trim()) return;
 
       if (result != null && result.availableQualities.isNotEmpty) {
+        final inspection = result;
         VideoQuality targetQuality = state.quality;
         String? infoMsg;
 
         if (!_userSelectedQuality) {
           // By default, select the maximum available quality for this video
-          targetQuality = result.maxQuality;
-        } else if (!result.availableQualities.contains(state.quality)) {
+          targetQuality = inspection.maxQuality;
+        } else if (!inspection.availableQualities.contains(state.quality)) {
           // If user-selected quality is not available, clamp to max available
-          targetQuality = result.maxQuality;
+          targetQuality = inspection.maxQuality;
           infoMsg =
-              'Best quality available for this video is ${result.maxQuality.title}.';
+              'Best quality available for this video is ${inspection.maxQuality.title}.';
         }
 
         emit(state.copyWith(
           isInspecting: false,
-          availableQualities: result.availableQualities,
-          maxQuality: () => result.maxQuality,
-          videoInspection: () => result,
+          availableQualities: inspection.availableQualities,
+          maxQuality: () => inspection.maxQuality,
+          videoInspection: () => inspection,
           quality: targetQuality,
           infoMessage: () => infoMsg,
         ));
@@ -221,67 +237,122 @@ class VidGrabCubit extends Cubit<VidGrabState> {
     _cancelledTaskId = null;
 
     try {
-      // 1. Extract media stream & info
-      // If user didn't manually pick a quality and inspection hasn't resolved maxQuality yet,
-      // pass null so extractMedia automatically picks the max available quality.
       final requestedQuality = state.format == DownloadFormat.video
           ? (!_userSelectedQuality && state.maxQuality == null
               ? null
               : state.quality)
           : null;
 
-      final extracted = await _extractorService.extractMedia(
-        url: inputUrl,
-        platform: state.platform,
-        format: state.format,
-        quality: requestedQuality,
-      );
+      late final String savedPath;
+      if (_useAndroidYtDlp(inputUrl, state.platform)) {
+        final saveDir = await _downloadService.getSaveDirectory();
+        int lastEmitMs = 0;
+        double lastEmitProgress = -1;
+        final progressWatch = Stopwatch()..start();
 
-      if (_cancelledTaskId == taskId) {
-        throw const DownloadCancelledException();
+        final result = await _androidYtDlpService.download(
+          taskId: taskId,
+          url: inputUrl,
+          format: state.format,
+          quality: requestedQuality,
+          saveDir: saveDir,
+          title: initialTitle,
+          onStatus: (statusMsg) {
+            if (_cancelledTaskId == taskId) return;
+            task = task.copyWith(speed: statusMsg);
+            emit(state.copyWith(currentTask: () => task));
+          },
+          onProgress: ({
+            required int receivedBytes,
+            required int totalBytes,
+            required double progress,
+            required String speed,
+          }) {
+            if (_cancelledTaskId == taskId) return;
+            final nowMs = progressWatch.elapsedMilliseconds;
+            final progressDelta = (progress - lastEmitProgress).abs();
+            if (nowMs - lastEmitMs < 80 &&
+                progressDelta < 0.01 &&
+                progress < 1.0) {
+              return;
+            }
+            lastEmitMs = nowMs;
+            lastEmitProgress = progress;
+
+            task = task.copyWith(
+              receivedBytes: receivedBytes,
+              totalBytes: totalBytes,
+              progress: progress,
+              speed: speed,
+            );
+            emit(state.copyWith(currentTask: () => task));
+          },
+        );
+
+        if (_cancelledTaskId == taskId) {
+          throw const DownloadCancelledException();
+        }
+
+        savedPath = result.filePath;
+        task = task.copyWith(totalBytes: result.totalBytes);
+      } else {
+        // 1. Extract media stream & info
+        final extracted = await _extractorService.extractMedia(
+          url: inputUrl,
+          platform: state.platform,
+          format: state.format,
+          quality: requestedQuality,
+        );
+
+        if (_cancelledTaskId == taskId) {
+          throw const DownloadCancelledException();
+        }
+
+        task = task.copyWith(
+          title: extracted.title,
+          author: extracted.author,
+          thumbnailUrl: extracted.thumbnailUrl,
+          totalBytes: extracted.totalBytes,
+          quality: extracted.resolvedQuality ?? task.quality,
+          speed: 'Starting...',
+          status: DownloadStatus.downloading,
+        );
+        emit(state.copyWith(currentTask: () => task));
+
+        // 2. Download media
+        int lastEmitMs = 0;
+        double lastEmitProgress = -1;
+        final progressWatch = Stopwatch()..start();
+
+        savedPath = await _downloadService.downloadMedia(
+          media: extracted,
+          onProgress: ({
+            required int receivedBytes,
+            required int totalBytes,
+            required double progress,
+            required String speed,
+          }) {
+            if (_cancelledTaskId == taskId) return;
+            final nowMs = progressWatch.elapsedMilliseconds;
+            final progressDelta = (progress - lastEmitProgress).abs();
+            if (nowMs - lastEmitMs < 80 &&
+                progressDelta < 0.01 &&
+                progress < 1.0) {
+              return;
+            }
+            lastEmitMs = nowMs;
+            lastEmitProgress = progress;
+
+            task = task.copyWith(
+              receivedBytes: receivedBytes,
+              totalBytes: totalBytes,
+              progress: progress,
+              speed: speed,
+            );
+            emit(state.copyWith(currentTask: () => task));
+          },
+        );
       }
-
-      task = task.copyWith(
-        title: extracted.title,
-        author: extracted.author,
-        thumbnailUrl: extracted.thumbnailUrl,
-        totalBytes: extracted.totalBytes,
-        quality: extracted.resolvedQuality ?? task.quality,
-        status: DownloadStatus.downloading,
-      );
-      emit(state.copyWith(currentTask: () => task));
-
-      // 2. Download media
-      int lastEmitMs = 0;
-      double lastEmitProgress = -1;
-      final progressWatch = Stopwatch()..start();
-
-      final savedPath = await _downloadService.downloadMedia(
-        media: extracted,
-        onProgress: ({
-          required int receivedBytes,
-          required int totalBytes,
-          required double progress,
-          required String speed,
-        }) {
-          if (_cancelledTaskId == taskId) return;
-          final nowMs = progressWatch.elapsedMilliseconds;
-          final progressDelta = (progress - lastEmitProgress).abs();
-          if (nowMs - lastEmitMs < 80 && progressDelta < 0.01 && progress < 1.0) {
-            return;
-          }
-          lastEmitMs = nowMs;
-          lastEmitProgress = progress;
-
-          task = task.copyWith(
-            receivedBytes: receivedBytes,
-            totalBytes: totalBytes,
-            progress: progress,
-            speed: speed,
-          );
-          emit(state.copyWith(currentTask: () => task));
-        },
-      );
 
       if (_cancelledTaskId == taskId) {
         throw const DownloadCancelledException();
@@ -358,6 +429,7 @@ class VidGrabCubit extends Cubit<VidGrabState> {
     if (current != null && current.status.isActive) {
       _cancelledTaskId = current.id;
       _downloadService.cancel();
+      _androidYtDlpService.cancel();
       _extractorService.resetYouTubeClient();
 
       final cancelledTask = current.copyWith(
@@ -396,6 +468,7 @@ class VidGrabCubit extends Cubit<VidGrabState> {
   Future<void> close() {
     _debounceTimer?.cancel();
     _extractorService.dispose();
+    _androidYtDlpService.dispose();
     return super.close();
   }
 }

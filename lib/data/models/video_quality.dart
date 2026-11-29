@@ -30,4 +30,17 @@ enum VideoQuality {
     if (height >= 480) return VideoQuality.sd480p;
     return VideoQuality.sd360p;
   }
+
+  /// Maps a stream's short-side dimension (handling 16:9, 2:1, and vertical
+  /// aspect ratios) to the corresponding [VideoQuality] tier.
+  static VideoQuality fromResolution(int width, int height) {
+    final shortSide = (width > 0 && height > 0)
+        ? (width < height ? width : height)
+        : (height > 0 ? height : width);
+    if (shortSide >= 1800) return VideoQuality.uhd4k;
+    if (shortSide >= 900) return VideoQuality.fhd1080p;
+    if (shortSide >= 600) return VideoQuality.hd720p;
+    if (shortSide >= 400) return VideoQuality.sd480p;
+    return VideoQuality.sd360p;
+  }
 }

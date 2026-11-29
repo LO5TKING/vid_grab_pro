@@ -17,7 +17,6 @@ class ExtractedMedia {
   final Stream<List<int>>? stream;
   final String fileExtension;
   final VideoQuality? resolvedQuality;
-  final Future<String?> Function()? onRefreshUrl;
 
   ExtractedMedia({
     required this.title,
@@ -28,7 +27,6 @@ class ExtractedMedia {
     this.stream,
     required this.fileExtension,
     this.resolvedQuality,
-    this.onRefreshUrl,
   });
 }
 
@@ -1087,29 +1085,24 @@ class MediaExtractorService {
                   const Duration(seconds: 12),
                 );
 
-        final availableHeights = manifest.video
-            .map((s) => s.videoResolution.height)
-            .where((h) => h > 0)
-            .toSet();
+        final videoStreams = manifest.video.toList();
+        if (videoStreams.isEmpty) return null;
 
-        if (availableHeights.isEmpty) return null;
-
-        final available = <VideoQuality>[];
-        for (final q in VideoQuality.values) {
-          if (availableHeights.any((h) => (h - q.height).abs() <= 20)) {
-            available.add(q);
+        final availableSet = <VideoQuality>{};
+        for (final s in videoStreams) {
+          final w = s.videoResolution.width;
+          final h = s.videoResolution.height;
+          if (w > 0 || h > 0) {
+            availableSet.add(VideoQuality.fromResolution(w, h));
           }
         }
 
-        final maxHeight = availableHeights.reduce((a, b) => a > b ? a : b);
-        final maxQuality = VideoQuality.fromHeight(maxHeight);
-
-        if (available.isEmpty) {
-          available.add(maxQuality);
-        }
+        if (availableSet.isEmpty) return null;
 
         // Sort descending by height (highest quality first)
-        available.sort((a, b) => b.height.compareTo(a.height));
+        final available = availableSet.toList()
+          ..sort((a, b) => b.height.compareTo(a.height));
+        final maxQuality = available.first;
 
         return VideoInspectionResult(
           title: video.title,
@@ -1193,29 +1186,38 @@ class MediaExtractorService {
       } else {
         // Video download - inspect all available video streams
         final allVideoStreams = manifest.video.toList();
-        final availableHeights = allVideoStreams
-            .map((s) => s.videoResolution.height)
-            .where((h) => h > 0)
-            .toSet();
-
-        if (availableHeights.isEmpty) {
+        if (allVideoStreams.isEmpty) {
           throw Exception('No video streams found for this video');
         }
 
-        final maxHeight = availableHeights.reduce((a, b) => a > b ? a : b);
-        final maxQuality = VideoQuality.fromHeight(maxHeight);
+        final availableSet = allVideoStreams
+            .where((s) =>
+                s.videoResolution.width > 0 || s.videoResolution.height > 0)
+            .map((s) => VideoQuality.fromResolution(
+                  s.videoResolution.width,
+                  s.videoResolution.height,
+                ))
+            .toSet();
 
-        final targetHeight = quality?.height ?? maxHeight;
+        if (availableSet.isEmpty) {
+          throw Exception('No video streams found for this video');
+        }
+
+        final sortedAvailable = availableSet.toList()
+          ..sort((a, b) => b.height.compareTo(a.height));
+        final maxQuality = sortedAvailable.first;
+
+        final targetQuality = quality ?? maxQuality;
 
         // ERROR CHECK: If requested quality is strictly higher than available
-        if (quality != null && targetHeight > (maxHeight + 20)) {
+        if (quality != null && quality.height > maxQuality.height) {
           throw VideoQualityNotAvailableException(
             requestedQuality: quality,
             maxAvailableQuality: maxQuality,
           );
         }
 
-        final chosenStream = _pickYouTubeVideoStream(manifest, targetHeight);
+        final chosenStream = _pickYouTubeVideoStream(manifest, targetQuality);
 
         if (chosenStream == null) {
           throw VideoQualityNotAvailableException(
@@ -1224,8 +1226,10 @@ class MediaExtractorService {
           );
         }
 
-        final actualHeight = chosenStream.videoResolution.height;
-        final resolvedQuality = VideoQuality.fromHeight(actualHeight);
+        final resolvedQuality = VideoQuality.fromResolution(
+          chosenStream.videoResolution.width,
+          chosenStream.videoResolution.height,
+        );
         final ext = chosenStream.container.name.toLowerCase() == 'webm'
             ? 'webm'
             : 'mp4';
@@ -1240,15 +1244,6 @@ class MediaExtractorService {
           stream: stream,
           fileExtension: ext,
           resolvedQuality: resolvedQuality,
-          onRefreshUrl: () async {
-            final freshManifest =
-                await _yt.videos.streamsClient.getManifest(video.id).timeout(
-                      const Duration(seconds: 12),
-                    );
-            final freshStream =
-                _pickYouTubeVideoStream(freshManifest, actualHeight);
-            return freshStream?.url.toString();
-          },
         );
       }
     }
@@ -1337,7 +1332,7 @@ class MediaExtractorService {
 
   VideoStreamInfo? _pickYouTubeVideoStream(
     StreamManifest manifest,
-    int targetHeight,
+    VideoQuality targetQuality,
   ) {
     VideoStreamInfo? pickBest(Iterable<VideoStreamInfo> candidates) {
       final list = candidates.toList();
@@ -1354,25 +1349,33 @@ class MediaExtractorService {
       return list.first;
     }
 
-    // 1. Prefer muxed stream if it matches the target resolution (has both video + audio)
+    bool matchesQuality(VideoStreamInfo s) =>
+        VideoQuality.fromResolution(
+          s.videoResolution.width,
+          s.videoResolution.height,
+        ) ==
+        targetQuality;
+
+    // 1. Prefer muxed stream if it matches the target quality (has both video + audio)
     VideoStreamInfo? chosenStream = pickBest(
-      manifest.muxed.where(
-        (s) => (s.videoResolution.height - targetHeight).abs() <= 20,
-      ),
+      manifest.muxed.where(matchesQuality),
     );
 
-    // 2. Otherwise pick the matching resolution from videoOnly streams
+    // 2. Otherwise pick the matching quality from videoOnly streams
     chosenStream ??= pickBest(
-      manifest.videoOnly.where(
-        (s) => (s.videoResolution.height - targetHeight).abs() <= 20,
-      ),
+      manifest.videoOnly.where(matchesQuality),
     );
 
-    // 3. Fallback to highest stream <= targetHeight
+    // 3. Fallback to highest stream <= targetQuality
     final allVideoStreams = manifest.video.toList();
     chosenStream ??= pickBest(
       allVideoStreams.where(
-        (s) => s.videoResolution.height <= targetHeight + 20,
+        (s) =>
+            VideoQuality.fromResolution(
+              s.videoResolution.width,
+              s.videoResolution.height,
+            ).height <=
+            targetQuality.height,
       ),
     );
 
