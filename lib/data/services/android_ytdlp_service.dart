@@ -96,6 +96,7 @@ class AndroidYtDlpService {
 
     int lastTotalBytes = 0;
     int lastReceivedBytes = 0;
+    bool hasExactTotal = false;
 
     await _progressSub?.cancel();
     _progressSub = _progressChannel.receiveBroadcastStream().listen((event) {
@@ -116,22 +117,25 @@ class AndroidYtDlpService {
 
           lastReceivedBytes = downloaded;
 
-          int candidateTotal = 0;
-          if (exactTotal != null && exactTotal >= downloaded) {
-            candidateTotal = exactTotal;
-          } else if (estTotal != null && estTotal >= downloaded) {
-            candidateTotal = estTotal;
-          } else if (progressPercent != null &&
-              progressPercent >= 1.0 &&
-              progressPercent <= 100.0 &&
-              downloaded > 0) {
-            candidateTotal = (downloaded / (progressPercent / 100.0)).round();
+          // Lock total size once known: prefer exactTotal, otherwise lock first valid estimate
+          if (exactTotal != null && exactTotal >= downloaded && exactTotal > 0) {
+            if (!hasExactTotal || exactTotal > lastTotalBytes) {
+              lastTotalBytes = exactTotal;
+              hasExactTotal = true;
+            }
+          } else if (!hasExactTotal && lastTotalBytes == 0) {
+            if (estTotal != null && estTotal >= downloaded && estTotal > 0) {
+              lastTotalBytes = estTotal;
+            } else if (progressPercent != null &&
+                progressPercent >= 2.0 &&
+                progressPercent <= 100.0 &&
+                downloaded > 0) {
+              lastTotalBytes = (downloaded / (progressPercent / 100.0)).round();
+            }
           }
 
-          if (candidateTotal >= downloaded) {
-            lastTotalBytes = candidateTotal;
-          } else if (lastTotalBytes < downloaded) {
-            lastTotalBytes = 0;
+          if (lastTotalBytes > 0 && downloaded > lastTotalBytes) {
+            lastTotalBytes = downloaded;
           }
 
           final speedStr = (speedNum != null && speedNum > 0)

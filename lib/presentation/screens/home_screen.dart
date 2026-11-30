@@ -233,31 +233,7 @@ class _MainActionCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Format Toggle (Video vs MP3 Audio)
-          BlocSelector<VidGrabCubit, VidGrabState, DownloadFormat>(
-            selector: (state) => state.format,
-            builder: (context, format) {
-              return FormatSelector(
-                selectedFormat: format,
-                onFormatChanged: cubit.selectFormat,
-              );
-            },
-          ),
-          const SizedBox(height: 24),
-
-          // 2. Platform Selector (YouTube, Shorts, Instagram, Facebook)
-          BlocSelector<VidGrabCubit, VidGrabState, PlatformType>(
-            selector: (state) => state.platform,
-            builder: (context, platform) {
-              return PlatformGrid(
-                selectedPlatform: platform,
-                onPlatformSelected: cubit.selectPlatform,
-              );
-            },
-          ),
-          const SizedBox(height: 24),
-
-          // 3. Paste URL Field
+          // 1. Paste URL Field (at the top, right below VidGrab Pro header & description)
           BlocSelector<VidGrabCubit, VidGrabState, PlatformType>(
             selector: (state) => state.platform,
             builder: (context, platform) {
@@ -274,7 +250,7 @@ class _MainActionCard extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
 
           // Video Inspection / Detection preview banner
           BlocSelector<VidGrabCubit, VidGrabState,
@@ -292,6 +268,31 @@ class _MainActionCard extends StatelessWidget {
               );
             },
           ),
+          const SizedBox(height: 12),
+
+          // 2. Format Toggle (Video vs MP3 Audio)
+          BlocSelector<VidGrabCubit, VidGrabState, DownloadFormat>(
+            selector: (state) => state.format,
+            builder: (context, format) {
+              return FormatSelector(
+                selectedFormat: format,
+                onFormatChanged: cubit.selectFormat,
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
+          // 3. Platform Selector (YouTube, Shorts, Instagram, Facebook)
+          BlocSelector<VidGrabCubit, VidGrabState, PlatformType>(
+            selector: (state) => state.platform,
+            builder: (context, platform) {
+              return PlatformGrid(
+                selectedPlatform: platform,
+                onPlatformSelected: cubit.selectPlatform,
+              );
+            },
+          ),
+          const SizedBox(height: 24),
 
           // 4. Quality Selector (Visible only when format is Video AND platform is YouTube or Shorts)
           BlocSelector<
