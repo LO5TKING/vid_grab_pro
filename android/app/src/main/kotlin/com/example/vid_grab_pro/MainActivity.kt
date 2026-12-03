@@ -125,15 +125,20 @@ class MainActivity : FlutterActivity() {
                                     addOption("--no-part")
                                     addOption("--newline")
                                     addOption("--no-warnings")
-                                    addOption(
-                                        "--extractor-args",
-                                        "youtube:player-client=android_vr,tv,web_embedded"
-                                    )
                                     if (format == "mp3") {
+                                        addOption(
+                                            "--extractor-args",
+                                            "youtube:player-client=ios,android,web,tv"
+                                        )
+                                        addOption("-f", "bestaudio[vcodec=none]/bestaudio/best")
                                         addOption("-x")
                                         addOption("--audio-format", "mp3")
                                         addOption("--audio-quality", "0")
                                     } else {
+                                        addOption(
+                                            "--extractor-args",
+                                            "youtube:player-client=android_vr,tv,web_embedded"
+                                        )
                                         addOption("-S", "res:$targetHeight,ext:mp4:m4a")
                                         addOption("-f", "bv*+ba/b")
                                         addOption("--merge-output-format", "mp4")

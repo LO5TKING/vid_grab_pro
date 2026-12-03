@@ -140,7 +140,9 @@ class AndroidYtDlpService {
           receivedBytes: displayBytes,
           totalBytes: lastTotalBytes,
           progress: 0.99,
-          speed: 'Merging audio & video...',
+          speed: format == DownloadFormat.mp3
+              ? 'Converting to MP3...'
+              : 'Merging audio & video...',
         );
         return;
       }

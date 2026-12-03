@@ -110,77 +110,87 @@ class ActiveDownloadCard extends StatelessWidget {
                   ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               // Status text / badge
-              if (isDone)
-                const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.check_circle_rounded,
-                        color: Color(0xFF34C759), size: 16),
-                    SizedBox(width: 4),
-                    Text(
-                      'Ready',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF34C759),
-                      ),
-                    ),
-                  ],
-                )
-              else if (isFailed)
-                const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.error_outline_rounded,
-                        color: Colors.redAccent, size: 16),
-                    SizedBox(width: 4),
-                    Text(
-                      'Failed',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.redAccent,
-                      ),
-                    ),
-                  ],
-                )
-              else if (isCancelled)
-                const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.cancel_outlined,
-                        color: AppColors.textMuted, size: 16),
-                    SizedBox(width: 4),
-                    Text(
-                      'Cancelled',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                  ],
-                )
-              else if (isFetching)
-                const Text(
-                  'Fetching Stream...',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.sparkleGold,
-                  ),
-                )
-              else
-                Text(
-                  task.speed.isNotEmpty ? task.speed : 'Downloading...',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textSecondary,
-                  ),
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: isDone
+                      ? const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.check_circle_rounded,
+                                color: Color(0xFF34C759), size: 16),
+                            SizedBox(width: 4),
+                            Text(
+                              'Ready',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF34C759),
+                              ),
+                            ),
+                          ],
+                        )
+                      : isFailed
+                          ? const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.error_outline_rounded,
+                                    color: Colors.redAccent, size: 16),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Failed',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.redAccent,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : isCancelled
+                              ? const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.cancel_outlined,
+                                        color: AppColors.textMuted, size: 16),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Cancelled',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : isFetching
+                                  ? const Text(
+                                      'Fetching Stream...',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.sparkleGold,
+                                      ),
+                                    )
+                                  : Text(
+                                      task.speed.isNotEmpty
+                                          ? task.speed
+                                          : 'Downloading...',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
                 ),
+              ),
             ],
           ),
           const SizedBox(height: 12),
