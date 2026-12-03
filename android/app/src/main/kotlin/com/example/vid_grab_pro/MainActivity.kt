@@ -129,10 +129,6 @@ class MainActivity : FlutterActivity() {
                                         "--extractor-args",
                                         "youtube:player-client=android_vr,tv,web_embedded"
                                     )
-                                    addOption(
-                                        "--progress-template",
-                                        "download:VIDGRAB:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s"
-                                    )
                                     if (format == "mp3") {
                                         addOption("-x")
                                         addOption("--audio-format", "mp3")

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
-import '../../core/utils/formatters.dart';
 import '../models/download_format.dart';
 import '../models/video_quality.dart';
 import 'download_service.dart';
@@ -97,6 +96,28 @@ class AndroidYtDlpService {
     int lastTotalBytes = 0;
     int lastReceivedBytes = 0;
     bool hasExactTotal = false;
+    int streamCount = 0;
+    const int minValidVideoBytes = 256 * 1024; // Ignore bogus ~1.00KiB HLS placeholders
+
+    int readDownloadedBytesFromDisk() {
+      try {
+        int total = 0;
+        for (final entity in saveDir.listSync()) {
+          if (entity is File &&
+              entity.path.split('/').last.startsWith('$filePrefix.')) {
+            total += entity.lengthSync();
+          }
+        }
+        return total;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    final downloadLineRegex = RegExp(
+      r'\[download\]\s+([0-9.]+)%\s+of\s+(~?)\s*([0-9.]+)\s*([KMGTP]?i?B)(?:\s+at\s+([0-9.]+\s*[KMGTP]?i?B/s))?',
+      caseSensitive: false,
+    );
 
     await _progressSub?.cancel();
     _progressSub = _progressChannel.receiveBroadcastStream().listen((event) {
@@ -106,63 +127,101 @@ class AndroidYtDlpService {
       final line = event['line']?.toString() ?? '';
       final progressPercent = (event['progressPercent'] as num?)?.toDouble();
 
-      if (line.startsWith('VIDGRAB:')) {
-        final parts = line.substring(8).split('|');
-        if (parts.length >= 4) {
-          final downloaded =
-              double.tryParse(parts[0].trim())?.round() ?? lastReceivedBytes;
-          final exactTotal = double.tryParse(parts[1].trim())?.round();
-          final estTotal = double.tryParse(parts[2].trim())?.round();
-          final speedNum = double.tryParse(parts[3].trim());
+      if (line.contains('[download] Destination:')) {
+        streamCount++;
+        return;
+      }
 
-          lastReceivedBytes = downloaded;
+      if (line.contains('[Merger]') || line.contains('[ExtractAudio]')) {
+        final diskBytes = readDownloadedBytesFromDisk();
+        final displayBytes =
+            lastTotalBytes > 0 ? lastTotalBytes : diskBytes;
+        onProgress(
+          receivedBytes: displayBytes,
+          totalBytes: lastTotalBytes,
+          progress: 0.99,
+          speed: 'Merging audio & video...',
+        );
+        return;
+      }
 
-          // Lock total size once known: prefer exactTotal, otherwise lock first valid estimate
-          if (exactTotal != null && exactTotal >= downloaded && exactTotal > 0) {
-            if (!hasExactTotal || exactTotal > lastTotalBytes) {
-              lastTotalBytes = exactTotal;
+      final match = downloadLineRegex.firstMatch(line);
+      if (match != null) {
+        final pct = double.tryParse(match.group(1) ?? '') ?? 0.0;
+        final isApprox = (match.group(2) ?? '').isNotEmpty;
+        final sizeVal = double.tryParse(match.group(3) ?? '') ?? 0.0;
+        final sizeUnit = match.group(4) ?? 'B';
+        final rawSpeed = match.group(5)?.trim();
+
+        // Second stream in bv*+ba is the smaller audio track — keep video total locked
+        if (streamCount >= 2 && lastTotalBytes > 0) {
+          final overallProgress =
+              (0.95 + (pct / 100.0) * 0.04).clamp(0.95, 0.99);
+          onProgress(
+            receivedBytes: lastTotalBytes,
+            totalBytes: lastTotalBytes,
+            progress: overallProgress,
+            speed: rawSpeed ?? 'Downloading audio...',
+          );
+          return;
+        }
+
+        final parsedTotal = _parseSizeToBytes(sizeVal, sizeUnit);
+        if (parsedTotal >= minValidVideoBytes) {
+          if (!isApprox) {
+            if (!hasExactTotal) {
+              lastTotalBytes = parsedTotal;
               hasExactTotal = true;
             }
-          } else if (!hasExactTotal && lastTotalBytes == 0) {
-            if (estTotal != null && estTotal >= downloaded && estTotal > 0) {
-              lastTotalBytes = estTotal;
-            } else if (progressPercent != null &&
-                progressPercent >= 2.0 &&
-                progressPercent <= 100.0 &&
-                downloaded > 0) {
-              lastTotalBytes = (downloaded / (progressPercent / 100.0)).round();
-            }
+          } else if (!hasExactTotal &&
+              (lastTotalBytes == 0 ||
+                  (parsedTotal - lastTotalBytes).abs() >
+                      lastTotalBytes * 0.25)) {
+            lastTotalBytes = parsedTotal;
           }
-
-          if (lastTotalBytes > 0 && downloaded > lastTotalBytes) {
-            lastTotalBytes = downloaded;
-          }
-
-          final speedStr = (speedNum != null && speedNum > 0)
-              ? '${Formatters.formatBytes(speedNum.toInt())}/s'
-              : 'Downloading...';
-          final progress = (progressPercent != null &&
-                  progressPercent > 0 &&
-                  progressPercent <= 100.0)
-              ? (progressPercent / 100.0).clamp(0.01, 0.99)
-              : (lastTotalBytes > 0
-                  ? (downloaded / lastTotalBytes).clamp(0.01, 0.99)
-                  : 0.05);
-
-          onProgress(
-            receivedBytes: downloaded,
-            totalBytes: lastTotalBytes,
-            progress: progress,
-            speed: speedStr,
-          );
         }
-      } else if (line.contains('[Merger]') || line.contains('[ExtractAudio]')) {
-        onStatus('Merging audio & video...');
-      } else if (progressPercent != null && progressPercent > 0) {
+
+        final scaledRatio = format == DownloadFormat.video ? 0.95 : 0.98;
+        final progress = ((pct / 100.0) * scaledRatio).clamp(0.01, 0.98);
+        if (lastTotalBytes >= minValidVideoBytes) {
+          lastReceivedBytes = (lastTotalBytes * (pct / 100.0)).round();
+        } else {
+          // yt-dlp gave a placeholder size (e.g. ~1.00KiB for HLS); read real bytes on disk
+          final diskBytes = readDownloadedBytesFromDisk();
+          if (diskBytes > lastReceivedBytes) {
+            lastReceivedBytes = diskBytes;
+          }
+          if (lastTotalBytes == 0 && pct >= 5.0 && lastReceivedBytes > 0) {
+            lastTotalBytes = (lastReceivedBytes / (pct / 100.0)).round();
+          }
+        }
+
         onProgress(
           receivedBytes: lastReceivedBytes,
           totalBytes: lastTotalBytes,
-          progress: (progressPercent / 100.0).clamp(0.01, 0.99),
+          progress: progress,
+          speed: rawSpeed ?? 'Downloading...',
+        );
+      } else if (progressPercent != null &&
+          progressPercent > 0 &&
+          progressPercent <= 100.0 &&
+          streamCount <= 1) {
+        final scaledRatio = format == DownloadFormat.video ? 0.95 : 0.98;
+        final progress =
+            ((progressPercent / 100.0) * scaledRatio).clamp(0.01, 0.98);
+        if (lastTotalBytes >= minValidVideoBytes) {
+          lastReceivedBytes =
+              (lastTotalBytes * (progressPercent / 100.0)).round();
+        } else {
+          final diskBytes = readDownloadedBytesFromDisk();
+          if (diskBytes > lastReceivedBytes) {
+            lastReceivedBytes = diskBytes;
+          }
+        }
+        onProgress(
+          receivedBytes: lastReceivedBytes,
+          totalBytes: lastTotalBytes,
+          progress: progress,
           speed: 'Downloading...',
         );
       }
@@ -214,6 +273,26 @@ class AndroidYtDlpService {
       if (_activeTaskId == taskId) {
         _activeTaskId = null;
       }
+    }
+  }
+
+  int _parseSizeToBytes(double value, String unit) {
+    final u = unit.trim().toUpperCase();
+    switch (u) {
+      case 'KIB':
+      case 'KB':
+        return (value * 1024).round();
+      case 'MIB':
+      case 'MB':
+        return (value * 1024 * 1024).round();
+      case 'GIB':
+      case 'GB':
+        return (value * 1024 * 1024 * 1024).round();
+      case 'TIB':
+      case 'TB':
+        return (value * 1024 * 1024 * 1024 * 1024).round();
+      default:
+        return value.round();
     }
   }
 
